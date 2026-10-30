@@ -2,7 +2,9 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import Modal from '../components/Modal';
-import { AlertCircle, ArrowLeft } from 'lucide-react';
+import EvidenceUpload from '../components/EvidenceUpload';
+import { AlertCircle } from 'lucide-react';
+
 const CreateCharging = () => {
     const navigate = useNavigate();
     const [vehicles, setVehicles] = useState([]);
@@ -29,14 +31,16 @@ const CreateCharging = () => {
         dashboard_consumption: ''
     });
 
-    const [evidence, setEvidence] = useState({
-        SOC_BEFORE: null
-    });
+    const [evidenceFile, setEvidenceFile] = useState(null);
 
     useEffect(() => {
         const fetchVehicles = async () => {
-            const res = await axios.get('/evcms/api/vehicles');
-            setVehicles(res.data.data.filter(v => v.isActive));
+            try {
+                const res = await axios.get('/evcms/api/vehicles');
+                setVehicles(res.data.data.filter(v => v.isActive));
+            } catch (err) {
+                console.error('Failed to fetch vehicles:', err);
+            }
         };
         fetchVehicles();
     }, []);
@@ -45,14 +49,17 @@ const CreateCharging = () => {
         setFormData({ ...formData, [e.target.name]: e.target.value });
     };
 
-    const handleFileChange = (e, type) => {
-        setEvidence({ ...evidence, [type]: e.target.files[0] });
-    };
-
     const handleSubmit = async (e) => {
         e.preventDefault();
         setError('');
+
+        if (!evidenceFile) {
+            setError('Foto evidence dashboard sebelum charging wajib diambil atau diunggah');
+            return;
+        }
+
         setLoading(true);
+        let cycleId = null;
 
         try {
             // 1. Create Charging Cycle Draft
@@ -62,32 +69,34 @@ const CreateCharging = () => {
                 waktu_mulai: new Date(formData.waktu_mulai).toISOString()
             };
             const res = await axios.post('/evcms/api/charging', payload);
-            const cycleId = res.data.data.id;
+            cycleId = res.data.data.id;
 
-            // 2. Upload Evidences
-            const uploadPromises = [];
-            
-            // Removed SOC_BEFORE upload block as per user request (consolidated into one photo)
-
-            if (evidence.SOC_BEFORE) {
-                const fd2 = new FormData();
-                fd2.append('type', 'SOC_BEFORE');
-                fd2.append('evidence', evidence.SOC_BEFORE);
-                uploadPromises.push(axios.post(`/evcms/api/charging/${cycleId}/evidence`, fd2, {
-                    headers: { 'Content-Type': 'multipart/form-data' }
-                }));
-            }
-
-            if (uploadPromises.length > 0) {
-                await Promise.all(uploadPromises);
-            }
+            // 2. Upload Evidence Foto
+            const fd = new FormData();
+            fd.append('type', 'SOC_BEFORE');
+            fd.append('evidence', evidenceFile);
+            await axios.post(`/evcms/api/charging/${cycleId}/evidence`, fd, {
+                headers: { 'Content-Type': 'multipart/form-data' }
+            });
 
             // 3. Start Charging
             await axios.post(`/evcms/api/charging/${cycleId}/start`);
 
             navigate('/charging');
         } catch (err) {
-            setError(err.response?.data?.message || 'Gagal menyimpan data');
+            // Clean up draft cycle if subsequent steps fail
+            if (cycleId) {
+                try {
+                    await axios.delete(`/evcms/api/charging/${cycleId}`);
+                } catch (delErr) {
+                    console.error('Failed to cleanup draft cycle:', delErr);
+                }
+            }
+            const msg = err.response?.data?.message 
+                || (err.response?.status === 413 ? 'Ukuran file foto terlalu besar. Silakan coba kembali.' : null)
+                || err.message 
+                || 'Gagal menyimpan data';
+            setError(msg);
         } finally {
             setLoading(false);
         }
@@ -161,20 +170,18 @@ const CreateCharging = () => {
 
                 <hr style={{ borderColor: 'var(--border-color)', margin: '1.5rem 0' }} />
 
-                <h3 style={{ marginBottom: '1rem' }}>Evidence Foto</h3>
+                <h3 style={{ marginBottom: '1rem', fontSize: '1.1rem' }}>Evidence Foto</h3>
                 
-                <div className="form-group">
-                    <label className="flex items-center gap-2">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"></path><circle cx="12" cy="13" r="3"></circle></svg>
-                        Ambil Foto SOC Sebelum Charging
-                    </label>
-                    <input className="form-control file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-[var(--primary-500)] file:text-white hover:file:bg-[var(--primary-600)]" type="file" accept="image/*" capture="environment" onChange={(e) => handleFileChange(e, 'SOC_BEFORE')} required />
-                    <small style={{ color: 'var(--text-secondary)', display: 'block', marginTop: '0.5rem' }}>Anda bisa langsung mengambil foto menggunakan kamera perangkat Anda.</small>
-                </div>
+                <EvidenceUpload
+                    label="Foto Dashboard Sebelum Charging (SOC & ODO)"
+                    description="Anda dapat langsung mengambil foto kamera di HP atau memilih file dari galeri/laptop."
+                    required={true}
+                    onFileSelect={(file) => setEvidenceFile(file)}
+                />
 
                 <div style={{ marginTop: '2rem' }}>
                     <button type="submit" className="btn btn-primary" style={{ width: '100%' }} disabled={loading}>
-                        {loading ? 'Menyimpan...' : 'Mulai Charging'}
+                        {loading ? 'Menyimpan & Mengunggah...' : 'Mulai Charging'}
                     </button>
                 </div>
             </form>

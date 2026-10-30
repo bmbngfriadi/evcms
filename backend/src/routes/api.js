@@ -13,24 +13,37 @@ const reportController = require('../controllers/reportController');
 const { authMiddleware, permissionMiddleware } = require('../middleware/auth');
 const multer = require('multer');
 const path = require('path');
+const fs = require('fs');
+
+const uploadDir = process.env.UPLOAD_DIR || 'uploads';
+const targetUploadDir = path.isAbsolute(uploadDir) ? uploadDir : path.resolve(__dirname, '..', uploadDir);
+if (!fs.existsSync(targetUploadDir)) {
+    fs.mkdirSync(targetUploadDir, { recursive: true });
+}
 
 const storage = multer.diskStorage({
   destination: function (req, file, cb) {
-    cb(null, process.env.UPLOAD_DIR || 'uploads/')
+    cb(null, targetUploadDir);
   },
   filename: function (req, file, cb) {
-    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9)
-    cb(null, file.fieldname + '-' + uniqueSuffix + path.extname(file.originalname))
+    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
+    let ext = path.extname(file.originalname || '');
+    if (!ext) {
+        if (file.mimetype === 'image/png') ext = '.png';
+        else if (file.mimetype === 'image/webp') ext = '.webp';
+        else ext = '.jpg';
+    }
+    cb(null, file.fieldname + '-' + uniqueSuffix + ext);
   }
 });
 const upload = multer({
     storage: storage,
-    limits: { fileSize: 10 * 1024 * 1024 }, // 10MB limit
+    limits: { fileSize: 50 * 1024 * 1024 }, // 50MB limit
     fileFilter: (req, file, cb) => {
-        if (file.mimetype.startsWith('image/')) {
+        if (file.mimetype && file.mimetype.startsWith('image/')) {
             cb(null, true);
         } else {
-            cb(new Error('Only images are allowed'));
+            cb(new Error('Hanya file gambar yang diizinkan'));
         }
     }
 });

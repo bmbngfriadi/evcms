@@ -395,13 +395,13 @@ exports.uploadEvidence = async (req, res, next) => {
 
         const validTypes = ['SOC_BEFORE', 'SOC_AFTER'];
         if (!validTypes.includes(type)) {
-            fs.unlinkSync(req.file.path);
+            if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
             return res.status(400).json({ success: false, message: 'Invalid evidence type' });
         }
 
         const cycle = await prisma.chargingCycle.findUnique({ where: { id: parseInt(id) } });
         if (!cycle) {
-            fs.unlinkSync(req.file.path);
+            if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
             return res.status(404).json({ success: false, message: 'Charging cycle not found' });
         }
 
@@ -411,7 +411,7 @@ exports.uploadEvidence = async (req, res, next) => {
                 type,
                 filename: req.file.filename,
                 filepath: '/evcms/uploads/' + req.file.filename,
-                mime_type: req.file.mimetype,
+                mime_type: req.file.mimetype || 'image/jpeg',
                 file_size: req.file.size,
                 uploaded_by: req.user.id
             }
@@ -421,6 +421,9 @@ exports.uploadEvidence = async (req, res, next) => {
 
         res.json({ success: true, data: evidence });
     } catch (error) {
+        if (req.file?.path && fs.existsSync(req.file.path)) {
+            try { fs.unlinkSync(req.file.path); } catch (e) {}
+        }
         next(error);
     }
 };

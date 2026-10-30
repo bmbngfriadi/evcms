@@ -4,6 +4,7 @@ import axios from 'axios';
 import { format } from 'date-fns';
 import { useAuth } from '../contexts/AuthContext';
 import ConfirmModal from '../components/ConfirmModal';
+import EvidenceUpload from '../components/EvidenceUpload';
 
 const ChargingDetail = () => {
     const { id } = useParams();
@@ -58,6 +59,10 @@ const ChargingDetail = () => {
 
     const handleFinish = (e) => {
         e.preventDefault();
+        if (!evidenceSocAfter) {
+            alert('Foto evidence dashboard setelah charging wajib diambil atau diunggah');
+            return;
+        }
         setIsFinishModalOpen(true);
     };
 
@@ -81,7 +86,11 @@ const ChargingDetail = () => {
             
             fetchData();
         } catch (err) {
-            alert(err.response?.data?.message || 'Gagal menyelesaikan charging');
+            const msg = err.response?.data?.message 
+                || (err.response?.status === 413 ? 'Ukuran file foto terlalu besar. Silakan coba kembali.' : null)
+                || err.message 
+                || 'Gagal menyelesaikan charging';
+            alert(msg);
         } finally {
             setIsFinishing(false);
         }
@@ -228,14 +237,12 @@ const ChargingDetail = () => {
                                 <input className="form-control" type="number" step="0.1" value={socAfter} onChange={e => setSocAfter(e.target.value)} required placeholder="Contoh: 80" />
                             </div>
                         </div>
-                        <div className="form-group">
-                            <label className="flex items-center gap-2">
-                                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"></path><circle cx="12" cy="13" r="3"></circle></svg>
-                                Ambil Foto Dashboard Setelah Charging (SOC & ODO)
-                            </label>
-                            <input className="form-control file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-[var(--primary-500)] file:text-white hover:file:bg-[var(--primary-600)]" type="file" accept="image/*" capture="environment" onChange={e => setEvidenceSocAfter(e.target.files[0])} required />
-                            <small style={{ color: 'var(--text-secondary)', display: 'block', marginTop: '0.5rem' }}>Anda bisa langsung mengambil foto menggunakan kamera perangkat Anda.</small>
-                        </div>
+                        <EvidenceUpload
+                            label="Foto Dashboard Setelah Charging (SOC & ODO)"
+                            description="Anda dapat langsung mengambil foto kamera di HP atau memilih file dari galeri/laptop."
+                            required={true}
+                            onFileSelect={(file) => setEvidenceSocAfter(file)}
+                        />
                         <button type="submit" className="btn btn-primary" disabled={isFinishing}>
                             {isFinishing ? 'Menyimpan...' : 'Selesaikan Charging'}
                         </button>

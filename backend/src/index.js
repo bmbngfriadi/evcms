@@ -15,7 +15,7 @@ app.use(morgan('dev'));
 
 // Ensure upload directory exists
 const uploadDir = process.env.UPLOAD_DIR || 'uploads';
-const absoluteUploadDir = path.resolve(__dirname, '..', uploadDir);
+const absoluteUploadDir = path.isAbsolute(uploadDir) ? uploadDir : path.resolve(__dirname, '..', uploadDir);
 if (!fs.existsSync(absoluteUploadDir)){
     fs.mkdirSync(absoluteUploadDir, { recursive: true });
 }
@@ -34,7 +34,13 @@ app.get('/evcms/api/health', (req, res) => {
 
 // Error handling middleware
 app.use((err, req, res, next) => {
-    console.error(err.stack);
+    console.error(err.stack || err);
+    if (err.code === 'LIMIT_FILE_SIZE') {
+        return res.status(400).json({
+            success: false,
+            message: 'Ukuran file foto terlalu besar (maksimal 50MB)'
+        });
+    }
     res.status(err.status || 500).json({
         success: false,
         message: err.message || 'Internal Server Error'
