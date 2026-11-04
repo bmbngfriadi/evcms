@@ -166,26 +166,29 @@ exports.exportExcel = async (req, res, next) => {
 
         let currentRow = 9;
         
-        // Helper to add image
+        const cellWidthPx = 330;
+        const cellHeightPx = 240;
+        const maxW = 210;
+        const maxH = 175;
+
+        // Helper to add image (center fit within the cell)
         const addImg = (filepath, colIndex) => {
             try {
-                // filename is something like evidence-12345.png
-                // filepath in db is /evcms/uploads/evidence-...
+                if (!filepath) return false;
                 const fileName = filepath.split('/').pop();
                 const uploadDir = process.env.UPLOAD_DIR || 'uploads';
                 const fullPath = path.resolve(__dirname, '..', '..', uploadDir, fileName);
                 
                 if (fs.existsSync(fullPath)) {
                     const dimensions = sizeOf(fs.readFileSync(fullPath));
+                    if (!dimensions || !dimensions.width || !dimensions.height) return false;
+
                     const ext = path.extname(fullPath).toLowerCase().substring(1);
                     const imageId = workbook.addImage({
                         filename: fullPath,
                         extension: ext === 'png' ? 'png' : 'jpeg',
                     });
                     
-                    // Column width 45 is roughly 315px, Row height 180 is roughly 240px
-                    const maxW = 315 - 20; // add some padding
-                    const maxH = 240 - 20;
                     let imgW = dimensions.width;
                     let imgH = dimensions.height;
                     const ratio = imgW / imgH;
@@ -198,16 +201,23 @@ exports.exportExcel = async (req, res, next) => {
                         imgH = maxH;
                         imgW = imgH * ratio;
                     }
-                    
+
+                    // Menghitung offset agar gambar persis di tengah sel (center fit)
+                    // dan tidak pernah memotong batas sel atau baris bawah
+                    const colOffset = Math.max(0.02, (cellWidthPx - imgW) / (2 * cellWidthPx));
+                    const rowOffset = Math.max(0.02, (cellHeightPx - imgH) / (2 * cellHeightPx));
+
                     sheet.addImage(imageId, {
-                        tl: { col: colIndex + 0.1, row: currentRow - 1 + 0.1 },
-                        ext: { width: imgW, height: imgH },
+                        tl: { col: colIndex + colOffset, row: (currentRow - 1) + rowOffset },
+                        ext: { width: Math.round(imgW), height: Math.round(imgH) },
                         editAs: 'twoCell'
                     });
+                    return true;
                 }
             } catch (e) {
                 console.error('Error attaching image', e);
             }
+            return false;
         };
 
         const firstDataRow = 9;
@@ -235,17 +245,26 @@ exports.exportExcel = async (req, res, next) => {
             row.getCell(15).value = data.estimated_charging_cost ? parseFloat(data.estimated_charging_cost) : 0;
             row.getCell(16).value = data.estimated_energy_cost ? parseFloat(data.estimated_energy_cost) : 0;
             row.getCell(17).value = data.cost_per_km ? parseFloat(data.cost_per_km) : 0;
-            row.getCell(18).value = data.operatorId ? (userMap[data.operatorId] || '-') : '-';
-            row.getCell(19).value = data.operatorEndId ? (userMap[data.operatorEndId] || '-') : (data.status === 'COMPLETED' ? (userMap[data.operatorId] || '-') : '-');
 
-            // Add images (colIndex is 0-based for tl.col)
-            // Foto SOC Before -> col 20 in Excel, so colIndex = 19
+            // Find evidence images
             const socBeforeImg = data.evidences.find(e => e.type === 'SOC_BEFORE' || e.type === 'DASHBOARD');
-            if (socBeforeImg) addImg(socBeforeImg.filepath, 19);
-            
-            // Foto SOC After -> col 21, colIndex = 20
             const socAfterImg = data.evidences.find(e => e.type === 'SOC_AFTER');
-            if (socAfterImg) addImg(socAfterImg.filepath, 20);
+
+            // Operator Start: ID user yang membuat/memulai sesi
+            const startOpId = data.operatorId;
+            row.getCell(18).value = startOpId && userMap[startOpId] ? userMap[startOpId] : '-';
+
+            // Operator End: prioritaskan operatorEndId, atau siapa yang mengunggah evidence SOC_AFTER, atau fallback ke operatorId jika completed
+            const endOpId = data.operatorEndId 
+                || (socAfterImg && socAfterImg.uploaded_by ? socAfterImg.uploaded_by : (data.status === 'COMPLETED' ? data.operatorId : null));
+            row.getCell(19).value = endOpId && userMap[endOpId] ? userMap[endOpId] : '-';
+
+            // Add images (colIndex is 0-based: col 20 -> 19, col 21 -> 20)
+            const hasBefore = addImg(socBeforeImg ? socBeforeImg.filepath : null, 19);
+            row.getCell(20).value = hasBefore ? '' : '-';
+
+            const hasAfter = addImg(socAfterImg ? socAfterImg.filepath : null, 20);
+            row.getCell(21).value = hasAfter ? '' : '-';
 
             // style formatting
             for(let c=1; c<=21; c++){

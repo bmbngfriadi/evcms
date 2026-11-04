@@ -68,12 +68,16 @@ exports.getAll = async (req, res, next) => {
         const userMap = {};
         users.forEach(u => userMap[u.id] = u.name);
 
-        const historyWithUser = history.map(h => ({
-            ...h,
-            operator_name: h.operatorId ? userMap[h.operatorId] : '-',
-            operator_start_name: h.operatorId ? userMap[h.operatorId] : '-',
-            operator_end_name: h.operatorEndId ? userMap[h.operatorEndId] : (h.status === 'COMPLETED' ? (userMap[h.operatorId] || '-') : '-')
-        }));
+        const historyWithUser = history.map(h => {
+            const socAfter = h.evidences ? h.evidences.find(e => e.type === 'SOC_AFTER') : null;
+            const endOpId = h.operatorEndId || (socAfter && socAfter.uploaded_by ? socAfter.uploaded_by : (h.status === 'COMPLETED' ? h.operatorId : null));
+            return {
+                ...h,
+                operator_name: h.operatorId ? userMap[h.operatorId] : '-',
+                operator_start_name: h.operatorId ? userMap[h.operatorId] : '-',
+                operator_end_name: endOpId ? userMap[endOpId] : '-'
+            };
+        });
 
         res.json({ success: true, data: historyWithUser });
     } catch (error) {
@@ -99,7 +103,10 @@ exports.getById = async (req, res, next) => {
         let operator_start_name = '-';
         let operator_end_name = '-';
 
-        const userIds = [cycle.operatorId, cycle.operatorEndId].filter(Boolean);
+        const socAfter = cycle.evidences ? cycle.evidences.find(e => e.type === 'SOC_AFTER') : null;
+        const endOpId = cycle.operatorEndId || (socAfter && socAfter.uploaded_by ? socAfter.uploaded_by : (cycle.status === 'COMPLETED' ? cycle.operatorId : null));
+
+        const userIds = [cycle.operatorId, endOpId].filter(Boolean);
         if (userIds.length > 0) {
             const users = await prisma.user.findMany({
                 where: { id: { in: userIds } },
@@ -112,10 +119,8 @@ exports.getById = async (req, res, next) => {
                 operator_start_name = userMap[cycle.operatorId] || '-';
                 operator_name = operator_start_name;
             }
-            if (cycle.operatorEndId) {
-                operator_end_name = userMap[cycle.operatorEndId] || '-';
-            } else if (cycle.status === 'COMPLETED' && cycle.operatorId) {
-                operator_end_name = userMap[cycle.operatorId] || '-';
+            if (endOpId) {
+                operator_end_name = userMap[endOpId] || '-';
             }
         }
 
