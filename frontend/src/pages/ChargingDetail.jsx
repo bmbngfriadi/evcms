@@ -143,12 +143,13 @@ const ChargingDetail = () => {
             </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.5rem', marginBottom: '2rem' }}>
-                <div className="glass-card">
-                    <h2 style={{ fontSize: '1.25rem', marginBottom: '1rem', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.5rem' }}>Informasi Charging</h2>
+                <div className="glass-card flex flex-col gap-2">
+                    <h2 style={{ fontSize: '1.25rem', marginBottom: '0.5rem', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.5rem' }}>Informasi Charging</h2>
                     <p><strong>Kendaraan:</strong> {data.vehicle.kode} - {data.vehicle.nomor_polisi}</p>
                     <p><strong>Tanggal:</strong> {format(new Date(data.tanggal), 'dd MMMM yyyy')}</p>
                     <p><strong>Waktu:</strong> {format(new Date(data.waktu_mulai), 'HH:mm')} - {data.waktu_selesai ? format(new Date(data.waktu_selesai), 'HH:mm') : '...'}</p>
-                    <p><strong>Operator:</strong> {data.operator_name || '-'}</p>
+                    <p><strong>Operator Start:</strong> {data.operator_start_name || data.operator_name || '-'}</p>
+                    <p><strong>Operator End:</strong> {data.operator_end_name || '-'}</p>
                 </div>
 
                 <div className="glass-card flex flex-col gap-3">

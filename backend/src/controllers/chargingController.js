@@ -70,7 +70,9 @@ exports.getAll = async (req, res, next) => {
 
         const historyWithUser = history.map(h => ({
             ...h,
-            operator_name: h.operatorId ? userMap[h.operatorId] : '-'
+            operator_name: h.operatorId ? userMap[h.operatorId] : '-',
+            operator_start_name: h.operatorId ? userMap[h.operatorId] : '-',
+            operator_end_name: h.operatorEndId ? userMap[h.operatorEndId] : (h.status === 'COMPLETED' ? (userMap[h.operatorId] || '-') : '-')
         }));
 
         res.json({ success: true, data: historyWithUser });
@@ -94,12 +96,38 @@ exports.getById = async (req, res, next) => {
         }
 
         let operator_name = '-';
-        if (cycle.operatorId) {
-            const operator = await prisma.user.findUnique({ where: { id: cycle.operatorId }, select: { name: true } });
-            if (operator) operator_name = operator.name;
+        let operator_start_name = '-';
+        let operator_end_name = '-';
+
+        const userIds = [cycle.operatorId, cycle.operatorEndId].filter(Boolean);
+        if (userIds.length > 0) {
+            const users = await prisma.user.findMany({
+                where: { id: { in: userIds } },
+                select: { id: true, name: true }
+            });
+            const userMap = {};
+            users.forEach(u => { userMap[u.id] = u.name; });
+
+            if (cycle.operatorId) {
+                operator_start_name = userMap[cycle.operatorId] || '-';
+                operator_name = operator_start_name;
+            }
+            if (cycle.operatorEndId) {
+                operator_end_name = userMap[cycle.operatorEndId] || '-';
+            } else if (cycle.status === 'COMPLETED' && cycle.operatorId) {
+                operator_end_name = userMap[cycle.operatorId] || '-';
+            }
         }
 
-        res.json({ success: true, data: { ...cycle, operator_name } });
+        res.json({
+            success: true,
+            data: {
+                ...cycle,
+                operator_name,
+                operator_start_name,
+                operator_end_name
+            }
+        });
     } catch (error) {
         next(error);
     }
@@ -199,7 +227,9 @@ exports.update = async (req, res, next) => {
             soc_after,
             odometer,
             dashboard_consumption,
-            status
+            status,
+            operatorId,
+            operatorEndId
         } = req.body;
 
         let calcData = {};
@@ -240,6 +270,9 @@ exports.update = async (req, res, next) => {
             ...(odometer !== undefined && { odometer: parseInt(odometer) }),
             ...(dashboard_consumption !== undefined && { dashboard_consumption: parseFloat(dashboard_consumption) }),
             ...(status && { status }),
+            ...(operatorId && { operatorId: parseInt(operatorId) }),
+            ...(operatorEndId && { operatorEndId: parseInt(operatorEndId) }),
+            ...(status === 'COMPLETED' && !cycle.operatorEndId && !operatorEndId ? { operatorEndId: req.user.id } : {}),
             ...calcData
         };
 
@@ -308,7 +341,10 @@ exports.cancel = async (req, res, next) => {
 
         const updated = await prisma.chargingCycle.update({
             where: { id: parseInt(id) },
-            data: { status: 'CANCELLED' }
+            data: { 
+                status: 'CANCELLED',
+                operatorEndId: req.user.id
+            }
         });
 
         await logAudit(req, 'CANCEL_CHARGING', updated.id, { status: cycle.status }, { status: 'CANCELLED' });
@@ -363,6 +399,7 @@ exports.finish = async (req, res, next) => {
             where: { id: parseInt(id) },
             data: {
                 status: 'COMPLETED',
+                operatorEndId: req.user.id,
                 waktu_selesai: new Date(waktu_selesai),
                 soc_after: parseFloat(soc_after),
                 soc_added: calcResult.soc_added,

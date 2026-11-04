@@ -110,7 +110,8 @@ model ChargingCycle {
   vehicleId                   Int
   vehicle                     Vehicle   @relation(fields: [vehicleId], references: [id])
   status                      String    @default("DRAFT") // DRAFT, CHARGING, COMPLETED, CANCELLED
-  operatorId                  Int?
+  operatorId                  Int?      // Operator Start
+  operatorEndId               Int?      // Operator End
 
   // Snapshot Data
   battery_capacity_snapshot   Decimal?  @db.Decimal(10, 2)

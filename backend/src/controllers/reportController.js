@@ -6,8 +6,21 @@ const sizeOf = require('image-size').imageSize || require('image-size');
 
 exports.getReportData = async (req, res, next) => {
     try {
+        const { startDate, endDate } = req.query;
+        const where = { status: 'COMPLETED' };
+
+        if (startDate || endDate) {
+            where.tanggal = {};
+            if (startDate) {
+                where.tanggal.gte = new Date(`${startDate}T00:00:00.000Z`);
+            }
+            if (endDate) {
+                where.tanggal.lte = new Date(`${endDate}T23:59:59.999Z`);
+            }
+        }
+
         const chargingData = await prisma.chargingCycle.findMany({
-            where: { status: 'COMPLETED' },
+            where,
             include: { vehicle: true }
         });
 
@@ -51,8 +64,21 @@ exports.getReportData = async (req, res, next) => {
 
 exports.exportExcel = async (req, res, next) => {
     try {
+        const { startDate, endDate } = req.query;
+        const where = { status: 'COMPLETED' };
+
+        if (startDate || endDate) {
+            where.tanggal = {};
+            if (startDate) {
+                where.tanggal.gte = new Date(`${startDate}T00:00:00.000Z`);
+            }
+            if (endDate) {
+                where.tanggal.lte = new Date(`${endDate}T23:59:59.999Z`);
+            }
+        }
+
         const chargingData = await prisma.chargingCycle.findMany({
-            where: { status: 'COMPLETED' },
+            where,
             include: { 
                 vehicle: true,
                 evidences: true 
@@ -79,13 +105,18 @@ exports.exportExcel = async (req, res, next) => {
         sheet.getCell('A3').value = 'Diekstrak Oleh:';
         sheet.getCell('B3').value = req.user.name;
         sheet.getCell('A4').value = 'Role:';
-        sheet.getCell('B4').value = req.user.role ? req.user.role.name : '-';
+        sheet.getCell('B4').value = req.user.role ? (typeof req.user.role === 'object' ? req.user.role.name : req.user.role) : '-';
         sheet.getCell('A5').value = 'Waktu Ekstrak:';
         sheet.getCell('B5').value = new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' });
         sheet.getCell('A6').value = 'Total Data:';
         sheet.getCell('B6').value = `${chargingData.length} Siklus Selesai`;
+        sheet.getCell('A7').value = 'Periode:';
+        const periodeLabel = (startDate && endDate) 
+            ? `${startDate} s/d ${endDate}` 
+            : (startDate ? `Mulai ${startDate}` : (endDate ? `Sampai ${endDate}` : 'Semua Periode'));
+        sheet.getCell('B7').value = periodeLabel;
 
-        ['A3','A4','A5','A6'].forEach(c => {
+        ['A3','A4','A5','A6','A7'].forEach(c => {
             sheet.getCell(c).font = { bold: true };
         });
 
@@ -94,7 +125,7 @@ exports.exportExcel = async (req, res, next) => {
             'No', 'Waktu Mulai', 'Waktu Selesai', 'Kode Kendaraan', 'Nomor Polisi', 'Odometer (km)', 'Jarak (km)', 
             'Dash Cons (kWh/100km)', 'SOC Before', 'SOC After', 'SOC Added', 
             'Est. Battery Energy (kWh)', 'Est. Vehicle Energy (kWh)', 'Tarif (Rp/kWh)', 
-            'Est. Biaya Charging', 'Est. Biaya Energi', 'Cost/km', 'Operator',
+            'Est. Biaya Charging', 'Est. Biaya Energi', 'Cost/km', 'Operator Start', 'Operator End',
             'Foto SOC Before', 'Foto SOC After'
         ];
         
@@ -127,7 +158,8 @@ exports.exportExcel = async (req, res, next) => {
             { width: 20 }, // Biaya Charg
             { width: 20 }, // Biaya Ener
             { width: 15 }, // Cost/km
-            { width: 20 }, // Operator
+            { width: 20 }, // Operator Start
+            { width: 20 }, // Operator End
             { width: 45 }, // Foto 1
             { width: 45 }  // Foto 2
         ];
@@ -170,13 +202,15 @@ exports.exportExcel = async (req, res, next) => {
                     sheet.addImage(imageId, {
                         tl: { col: colIndex + 0.1, row: currentRow - 1 + 0.1 },
                         ext: { width: imgW, height: imgH },
-                        editAs: 'oneCell'
+                        editAs: 'twoCell'
                     });
                 }
             } catch (e) {
                 console.error('Error attaching image', e);
             }
         };
+
+        const firstDataRow = 9;
 
         for (let i = 0; i < chargingData.length; i++) {
             const data = chargingData[i];
@@ -190,8 +224,8 @@ exports.exportExcel = async (req, res, next) => {
             row.getCell(4).value = data.vehicle.kode;
             row.getCell(5).value = data.vehicle.nomor_polisi;
             row.getCell(6).value = data.odometer;
-            row.getCell(7).value = data.distance;
-            row.getCell(8).value = parseFloat(data.dashboard_consumption);
+            row.getCell(7).value = data.distance !== null && data.distance !== undefined ? Number(data.distance) : 0;
+            row.getCell(8).value = parseFloat(data.dashboard_consumption) || 0;
             row.getCell(9).value = `${parseFloat(data.soc_before)}%`;
             row.getCell(10).value = data.soc_after ? `${parseFloat(data.soc_after)}%` : '-';
             row.getCell(11).value = data.soc_added ? `${parseFloat(data.soc_added)}%` : '-';
@@ -201,25 +235,30 @@ exports.exportExcel = async (req, res, next) => {
             row.getCell(15).value = data.estimated_charging_cost ? parseFloat(data.estimated_charging_cost) : 0;
             row.getCell(16).value = data.estimated_energy_cost ? parseFloat(data.estimated_energy_cost) : 0;
             row.getCell(17).value = data.cost_per_km ? parseFloat(data.cost_per_km) : 0;
-            row.getCell(18).value = data.operatorId ? userMap[data.operatorId] : '-';
+            row.getCell(18).value = data.operatorId ? (userMap[data.operatorId] || '-') : '-';
+            row.getCell(19).value = data.operatorEndId ? (userMap[data.operatorEndId] || '-') : (data.status === 'COMPLETED' ? (userMap[data.operatorId] || '-') : '-');
 
             // Add images (colIndex is 0-based for tl.col)
-            // Foto SOC Before -> col 19 in Excel, so colIndex = 18
+            // Foto SOC Before -> col 20 in Excel, so colIndex = 19
             const socBeforeImg = data.evidences.find(e => e.type === 'SOC_BEFORE' || e.type === 'DASHBOARD');
-            if (socBeforeImg) addImg(socBeforeImg.filepath, 18);
+            if (socBeforeImg) addImg(socBeforeImg.filepath, 19);
             
-            // Foto SOC After -> col 20, colIndex = 19
+            // Foto SOC After -> col 21, colIndex = 20
             const socAfterImg = data.evidences.find(e => e.type === 'SOC_AFTER');
-            if (socAfterImg) addImg(socAfterImg.filepath, 19);
+            if (socAfterImg) addImg(socAfterImg.filepath, 20);
 
             // style formatting
-            for(let c=1; c<=20; c++){
+            for(let c=1; c<=21; c++){
                 const cell = row.getCell(c);
                 cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
                 cell.border = { top: {style:'thin'}, left: {style:'thin'}, bottom: {style:'thin'}, right: {style:'thin'} };
             }
             
-            // Format currency
+            // Format numbers and currency
+            row.getCell(7).numFmt = '#,##0';
+            row.getCell(8).numFmt = '0.00';
+            row.getCell(12).numFmt = '#,##0.00';
+            row.getCell(13).numFmt = '#,##0.00';
             row.getCell(14).numFmt = '"Rp"#,##0.00';
             row.getCell(15).numFmt = '"Rp"#,##0.00';
             row.getCell(16).numFmt = '"Rp"#,##0.00';
@@ -228,8 +267,117 @@ exports.exportExcel = async (req, res, next) => {
             currentRow++;
         }
 
+        const lastDataRow = currentRow - 1;
+
+        if (chargingData.length === 0) {
+            const emptyRow = sheet.getRow(9);
+            sheet.mergeCells('A9:U9');
+            const emptyCell = emptyRow.getCell(1);
+            emptyCell.value = 'Tidak ada data untuk periode ini';
+            emptyCell.alignment = { vertical: 'middle', horizontal: 'center' };
+            emptyCell.font = { italic: true, color: { argb: 'FF64748B' } };
+            emptyRow.height = 30;
+        } else {
+            // Aktifkan AutoFilter pada tabel data (A8 sampai U{lastDataRow})
+            // Sehingga user bisa filter plat / nopol kendaraan (misal: BYD-HITAM) atau tanggal langsung di Excel
+            sheet.autoFilter = `A8:U${lastDataRow}`;
+
+            // Tambahkan baris TOTAL di bawah data terakhir
+            const totalRow = sheet.getRow(currentRow);
+            totalRow.height = 28;
+
+            sheet.mergeCells(`A${currentRow}:F${currentRow}`);
+            const totalLabel = totalRow.getCell(1);
+            totalLabel.value = 'TOTAL';
+            totalLabel.font = { bold: true, size: 11, color: { argb: 'FF111827' } };
+            totalLabel.alignment = { vertical: 'middle', horizontal: 'center' };
+
+            // Pre-kalkulasi nilai awal untuk result formula (berguna untuk viewer Excel)
+            const initialDistance = chargingData.reduce((acc, c) => acc + (c.distance || 0), 0);
+            const initialBatteryEnergy = chargingData.reduce((acc, c) => acc + (parseFloat(c.estimated_battery_energy_added) || 0), 0);
+            const initialVehicleEnergy = chargingData.reduce((acc, c) => acc + (parseFloat(c.estimated_vehicle_energy) || 0), 0);
+            const initialChargingCost = chargingData.reduce((acc, c) => acc + (parseFloat(c.estimated_charging_cost) || 0), 0);
+            const initialEnergyCost = chargingData.reduce((acc, c) => acc + (parseFloat(c.estimated_energy_cost) || 0), 0);
+            const initialCostPerKm = initialDistance > 0 ? (initialEnergyCost / initialDistance) : 0;
+            const countDashCons = chargingData.filter(c => c.dashboard_consumption).length;
+            const initialAvgDashCons = countDashCons > 0 
+                ? chargingData.reduce((acc, c) => acc + (parseFloat(c.dashboard_consumption) || 0), 0) / countDashCons 
+                : 0;
+
+            // Menggunakan rumus SUBTOTAL(109, ...) untuk SUM yang secara otomatis
+            // HANYA menghitung baris yang tampil saat user memfilter data (misal berdasarkan Nomor Polisi / Plat Kendaraan atau Tanggal)
+            
+            // Col 7 (G): Jarak (km)
+            const cellJarak = totalRow.getCell(7);
+            cellJarak.value = { formula: `SUBTOTAL(109, G${firstDataRow}:G${lastDataRow})`, result: initialDistance };
+            cellJarak.numFmt = '#,##0';
+
+            // Col 8 (H): Dash Cons (kWh/100km) -> Rata-rata dari baris yang terlihat
+            const cellDashCons = totalRow.getCell(8);
+            cellDashCons.value = { formula: `IFERROR(SUBTOTAL(101, H${firstDataRow}:H${lastDataRow}), 0)`, result: initialAvgDashCons };
+            cellDashCons.numFmt = '0.00';
+
+            totalRow.getCell(9).value = '-';
+            totalRow.getCell(10).value = '-';
+            totalRow.getCell(11).value = '-';
+
+            // Col 12 (L): Est. Battery Energy (kWh)
+            const cellBatt = totalRow.getCell(12);
+            cellBatt.value = { formula: `SUBTOTAL(109, L${firstDataRow}:L${lastDataRow})`, result: initialBatteryEnergy };
+            cellBatt.numFmt = '#,##0.00';
+
+            // Col 13 (M): Est. Vehicle Energy (kWh)
+            const cellVeh = totalRow.getCell(13);
+            cellVeh.value = { formula: `SUBTOTAL(109, M${firstDataRow}:M${lastDataRow})`, result: initialVehicleEnergy };
+            cellVeh.numFmt = '#,##0.00';
+
+            totalRow.getCell(14).value = '-';
+
+            // Col 15 (O): Est. Biaya Charging (Rp)
+            const cellChargingCost = totalRow.getCell(15);
+            cellChargingCost.value = { formula: `SUBTOTAL(109, O${firstDataRow}:O${lastDataRow})`, result: initialChargingCost };
+            cellChargingCost.numFmt = '"Rp"#,##0.00';
+
+            // Col 16 (P): Est. Biaya Energi (Rp)
+            const cellEnergyCost = totalRow.getCell(16);
+            cellEnergyCost.value = { formula: `SUBTOTAL(109, P${firstDataRow}:P${lastDataRow})`, result: initialEnergyCost };
+            cellEnergyCost.numFmt = '"Rp"#,##0.00';
+
+            // Col 17 (Q): Cost/km -> IFERROR(Biaya Energi visible / Jarak visible, 0)
+            const cellCostKm = totalRow.getCell(17);
+            cellCostKm.value = { formula: `IFERROR(P${currentRow}/G${currentRow}, 0)`, result: initialCostPerKm };
+            cellCostKm.numFmt = '"Rp"#,##0.00';
+
+            totalRow.getCell(18).value = '-'; // Operator Start
+            totalRow.getCell(19).value = '-'; // Operator End
+            totalRow.getCell(20).value = '-'; // Foto SOC Before
+            totalRow.getCell(21).value = '-'; // Foto SOC After
+
+            // Border ganda di bawah (double bottom border) untuk standar akuntansi laporan
+            for (let c = 1; c <= 21; c++) {
+                const cell = totalRow.getCell(c);
+                cell.font = { bold: true, color: { argb: 'FF0F172A' } };
+                cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+                cell.fill = { 
+                    type: 'pattern', 
+                    pattern: 'solid', 
+                    fgColor: { argb: 'FFE2E8F0' } 
+                };
+                cell.border = { 
+                    top: { style: 'thin' }, 
+                    left: { style: 'thin' }, 
+                    bottom: { style: 'double' }, 
+                    right: { style: 'thin' } 
+                };
+            }
+        }
+
+        const filename = (startDate && endDate)
+            ? `Laporan_EVCMS_${startDate}_sd_${endDate}.xlsx`
+            : (startDate ? `Laporan_EVCMS_dari_${startDate}.xlsx` : `Laporan_EVCMS_${new Date().getTime()}.xlsx`);
+
         res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-        res.setHeader('Content-Disposition', `attachment; filename=Laporan_EVCMS_${new Date().getTime()}.xlsx`);
+        res.setHeader('Content-Disposition', `attachment; filename=${filename}`);
 
         await workbook.xlsx.write(res);
         res.end();
