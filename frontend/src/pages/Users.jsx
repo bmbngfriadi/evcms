@@ -21,17 +21,26 @@ const Users = () => {
     });
     const [submitting, setSubmitting] = useState(false);
 
-    const roles = [
+    const [roles, setRoles] = useState([
         { id: 1, name: 'Administrator' },
         { id: 2, name: 'User' },
         { id: 3, name: 'HRGA Leader' },
-        { id: 4, name: 'HRGA Section Head' }
-    ];
+        { id: 4, name: 'HRGA Section Head' },
+        { id: 5, name: 'Plant Head' }
+    ]);
 
     const fetchUsers = async () => {
         try {
-            const response = await axios.get('/evcms/api/users');
-            setUsers(response.data.data);
+            const [usersRes, rolesRes] = await Promise.allSettled([
+                axios.get('/evcms/api/users'),
+                axios.get('/evcms/api/roles')
+            ]);
+            if (usersRes.status === 'fulfilled' && usersRes.value.data?.data) {
+                setUsers(usersRes.value.data.data);
+            }
+            if (rolesRes.status === 'fulfilled' && rolesRes.value.data?.data?.roles) {
+                setRoles(rolesRes.value.data.data.roles);
+            }
         } catch (error) {
             console.error(error);
         } finally {

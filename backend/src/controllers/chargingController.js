@@ -23,7 +23,7 @@ const logAudit = async (req, action, recordId, oldValue, newValue) => {
 
 const notifyChargingActivity = async (cycle, statusText, operatorName, operatorEmail) => {
     try {
-        const rolesToNotify = ['Administrator', 'HRGA Leader', 'HRGA Section Head'];
+        const rolesToNotify = ['Administrator', 'HRGA Leader', 'HRGA Section Head', 'Plant Head'];
         const usersToNotify = await prisma.user.findMany({
             where: {
                 role: { name: { in: rolesToNotify } },

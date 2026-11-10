@@ -12,6 +12,7 @@ async function main() {
     { name: 'User', description: 'Basic access' },
     { name: 'HRGA Leader', description: 'HRGA Leader access' },
     { name: 'HRGA Section Head', description: 'HRGA Section Head access' },
+    { name: 'Plant Head', description: 'Plant Head access' },
   ];
 
   const roles = {};
@@ -59,6 +60,67 @@ async function main() {
         permissionId: p.id
       }
     });
+  }
+
+  // 3b. Assign permissions to Section Head, Plant Head, and HRGA Leader
+  const sectionHeadPermissions = [
+    'dashboard.view',
+    'charging.view', 'charging.create', 'charging.start', 'charging.finish', 'charging.cancel', 'charging.upload_evidence',
+    'vehicle.view', 'vehicle.create', 'vehicle.edit',
+    'tariff.view', 'tariff.create', 'tariff.edit',
+    'report.view', 'report.export'
+  ];
+
+  for (const roleName of ['HRGA Leader', 'HRGA Section Head', 'Plant Head']) {
+    const roleObj = roles[roleName];
+    if (roleObj) {
+      for (const pName of sectionHeadPermissions) {
+        const p = permissions[pName];
+        if (p) {
+          await prisma.rolePermission.upsert({
+            where: {
+              roleId_permissionId: {
+                roleId: roleObj.id,
+                permissionId: p.id
+              }
+            },
+            update: {},
+            create: {
+              roleId: roleObj.id,
+              permissionId: p.id
+            }
+          });
+        }
+      }
+    }
+  }
+
+  // 3c. Assign permissions to User
+  const userPermissions = [
+    'dashboard.view',
+    'charging.view', 'charging.create', 'charging.start', 'charging.finish', 'charging.cancel', 'charging.upload_evidence',
+    'vehicle.view'
+  ];
+  const userRole = roles['User'];
+  if (userRole) {
+    for (const pName of userPermissions) {
+      const p = permissions[pName];
+      if (p) {
+        await prisma.rolePermission.upsert({
+          where: {
+            roleId_permissionId: {
+              roleId: userRole.id,
+              permissionId: p.id
+            }
+          },
+          update: {},
+          create: {
+            roleId: userRole.id,
+            permissionId: p.id
+          }
+        });
+      }
+    }
   }
 
   // 4. Administrator User

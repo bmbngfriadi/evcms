@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { NavLink, Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
-import { LayoutDashboard, BatteryCharging, Car, Zap, Users, ShieldCheck, FileText, ClipboardList, LogOut, Moon, Sun, MoreHorizontal, X } from 'lucide-react';
+import { LayoutDashboard, BatteryCharging, Car, Zap, Users, ShieldCheck, FileText, ClipboardList, LogOut, Moon, Sun, MoreHorizontal, X, User as UserIcon } from 'lucide-react';
 import ConfirmModal from './ConfirmModal';
 
 const ThemeToggle = () => {
@@ -42,8 +42,9 @@ const ThemeToggle = () => {
     );
 };
 
-const MobileTopHeader = ({ onLogout }) => {
+const MobileTopHeader = ({ user, onLogout }) => {
     const [isDark, setIsDark] = useState(false);
+    const location = useLocation();
 
     useEffect(() => {
         setIsDark(document.documentElement.classList.contains('dark'));
@@ -66,22 +67,41 @@ const MobileTopHeader = ({ onLogout }) => {
         setIsDark(next);
     };
 
+    const isProfileActive = location.pathname === '/profile';
+
     return (
         <div className="lg:hidden fixed top-0 left-0 right-0 w-full z-50 flex items-center justify-between px-4 py-3 bg-[var(--bg-card)] border-b border-[var(--border-color)] shadow-sm">
-            <div className="flex items-center gap-3">
+            <Link to="/" className="flex items-center gap-3">
                 <div className="w-10 h-10 bg-white rounded-full p-1 shrink-0 shadow-[0_2px_8px_rgba(0,0,0,0.1)] border border-slate-200 flex items-center justify-center">
                     <img src="https://i.ibb.co.com/prMYS06h/LOGO-2025-03.png" alt="Cemindo Logo" className="w-full h-full object-contain drop-shadow-sm" />
                 </div>
                 <h1 className="font-medium text-[15px] leading-[1.1] text-[var(--text-primary)] max-w-[180px]">
                     EV Charging Management System
                 </h1>
-            </div>
+            </Link>
             <div className="flex items-center gap-2">
-                <button onClick={toggleTheme} className="p-2.5 rounded-full bg-slate-100 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 text-[var(--text-primary)] hover:bg-slate-200 dark:hover:bg-zinc-700 transition-colors shrink-0">
-                    {isDark ? <Sun size={20} className="text-amber-400" /> : <Moon size={20} className="text-slate-600 dark:text-slate-400" />}
+                <Link 
+                    to="/profile" 
+                    className={`w-9 h-9 rounded-full flex items-center justify-center font-bold text-sm shrink-0 border transition-all ${
+                        isProfileActive 
+                            ? 'ring-2 ring-[var(--primary-500)] border-[var(--primary-500)] shadow-sm' 
+                            : 'border-slate-200 dark:border-zinc-700 hover:ring-2 hover:ring-[var(--primary-500)]'
+                    }`}
+                    title="Profil Saya"
+                >
+                    {user?.profile_picture ? (
+                        <img src={user.profile_picture} alt="Profile" className="w-full h-full rounded-full object-cover" />
+                    ) : (
+                        <div className="w-full h-full rounded-full bg-[var(--primary-500)]/10 text-[var(--primary-500)] flex items-center justify-center">
+                            {user?.name?.charAt(0)?.toUpperCase() || <UserIcon size={18} />}
+                        </div>
+                    )}
+                </Link>
+                <button onClick={toggleTheme} className="p-2 rounded-full bg-slate-100 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 text-[var(--text-primary)] hover:bg-slate-200 dark:hover:bg-zinc-700 transition-colors shrink-0" title="Toggle Theme">
+                    {isDark ? <Sun size={19} className="text-amber-400" /> : <Moon size={19} className="text-slate-600 dark:text-slate-400" />}
                 </button>
-                <button onClick={onLogout} className="p-2.5 rounded-full bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/20 text-rose-500 hover:bg-rose-100 dark:hover:bg-rose-500/30 transition-colors shrink-0" title="Keluar">
-                    <LogOut size={20} />
+                <button onClick={onLogout} className="p-2 rounded-full bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/20 text-rose-500 hover:bg-rose-100 dark:hover:bg-rose-500/30 transition-colors shrink-0" title="Keluar">
+                    <LogOut size={19} />
                 </button>
             </div>
         </div>
@@ -117,9 +137,12 @@ const Layout = ({ children }) => {
 
     const authorizedNavItems = navItems.filter(item => hasPermission(item.permission));
     
-    // For mobile, display max 4 icons. If > 4, display 3 icons + "More"
+    // For mobile, display max 4 icons. If > 4, display 3 icons + "Menu"
+    // If <= 4 (e.g. regular User), append "Profil" tab directly so users can easily manage profile/password
     const isMobileMoreNeeded = authorizedNavItems.length > 4;
-    const mobileVisibleItems = isMobileMoreNeeded ? authorizedNavItems.slice(0, 3) : authorizedNavItems;
+    const mobileVisibleItems = isMobileMoreNeeded 
+        ? authorizedNavItems.slice(0, 3) 
+        : [...authorizedNavItems, { path: '/profile', label: 'Profil', icon: UserIcon }];
     const mobileMoreItems = isMobileMoreNeeded ? authorizedNavItems.slice(3) : [];
 
     return (
@@ -179,7 +202,7 @@ const Layout = ({ children }) => {
 
             {/* Main Content Area */}
             <main className="flex-1 w-full max-w-full overflow-x-hidden flex flex-col">
-                <MobileTopHeader onLogout={handleLogout} />
+                <MobileTopHeader user={user} onLogout={handleLogout} />
                 <div className="p-4 lg:p-8 pb-28 lg:pb-8 pt-20 lg:pt-8">
                     {children}
                 </div>
@@ -187,7 +210,7 @@ const Layout = ({ children }) => {
 
             {/* Mobile Bottom Navigation (lg:hidden) */}
             <div className="lg:hidden fixed bottom-0 left-0 right-0 bg-[var(--bg-card)] border-t border-[var(--border-color)] z-40 pb-[calc(0.5rem+env(safe-area-inset-bottom))] pt-2 px-2 shadow-[0_-4px_20px_rgba(0,0,0,0.05)]">
-                <nav className="flex justify-around items-center">
+                <nav className="flex justify-around items-center max-w-lg mx-auto">
                     {mobileVisibleItems.map(item => {
                         const Icon = item.icon;
                         const isActive = location.pathname === item.path;
@@ -196,9 +219,9 @@ const Layout = ({ children }) => {
                                 key={item.path}
                                 to={item.path}
                                 onClick={() => setShowMoreMenu(false)}
-                                className={`flex flex-col items-center justify-center w-20 h-16 rounded-2xl transition-all duration-300
+                                className={`flex flex-col items-center justify-center flex-1 max-w-[76px] h-16 rounded-2xl transition-all duration-300
                                     ${isActive 
-                                        ? 'text-[var(--primary-500)] bg-[var(--primary-500)]/10' 
+                                        ? 'text-[var(--primary-500)] bg-[var(--primary-500)]/10 font-bold' 
                                         : 'text-[var(--text-secondary)] hover:bg-[var(--bg-color)]'
                                     }`
                                 }
@@ -212,8 +235,8 @@ const Layout = ({ children }) => {
                     {isMobileMoreNeeded && (
                         <button
                             onClick={() => setShowMoreMenu(true)}
-                            className={`flex flex-col items-center justify-center w-20 h-16 rounded-2xl transition-all duration-300
-                                ${showMoreMenu ? 'text-[var(--primary-500)] bg-[var(--primary-500)]/10' : 'text-[var(--text-secondary)] hover:bg-[var(--bg-color)]'}
+                            className={`flex flex-col items-center justify-center flex-1 max-w-[76px] h-16 rounded-2xl transition-all duration-300
+                                ${showMoreMenu ? 'text-[var(--primary-500)] bg-[var(--primary-500)]/10 font-bold' : 'text-[var(--text-secondary)] hover:bg-[var(--bg-color)]'}
                             `}
                         >
                             <MoreHorizontal size={24} className="mb-1" />
