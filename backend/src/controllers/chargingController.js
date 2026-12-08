@@ -1,5 +1,6 @@
 const prisma = require('../prisma');
 const { calculateCharging, validateInputs } = require('../services/chargingCalculationService');
+const { findPreviousCompletedCycle, recalculateVehicleChain } = require('../services/chargingChainService');
 const { sendChargingNotificationEmail } = require('../services/emailService');
 const fs = require('fs');
 
@@ -163,7 +164,7 @@ exports.create = async (req, res, next) => {
                 vehicleId: parseInt(vehicleId),
                 status: 'COMPLETED'
             },
-            orderBy: { waktu_selesai: 'desc' }
+            orderBy: [{ created_at: 'desc' }, { id: 'desc' }]
         });
 
         // Current partial data for validation
@@ -255,28 +256,57 @@ exports.update = async (req, res, next) => {
             return res.status(400).json({ success: false, message: 'Odometer tidak valid' });
         }
 
-        // Recalculate distance based on previous_odometer for all statuses
-        let newDistance = cycle.distance;
-        if (cycle.previous_odometer !== null && cycle.previous_odometer !== undefined) {
-            if (parsedOdometer < cycle.previous_odometer) {
+        // Always resolve the actual previous COMPLETED cycle from DB (never trust stale previous_odometer)
+        const actualPreviousCycle = await findPreviousCompletedCycle(prisma, cycle);
+        const actualPrevOdometer = actualPreviousCycle ? actualPreviousCycle.odometer : null;
+
+        // Recalculate distance based on actual previous COMPLETED cycle for all statuses
+        let newDistance = null;
+        if (actualPrevOdometer !== null && actualPrevOdometer !== undefined) {
+            if (parsedOdometer < actualPrevOdometer) {
                 return res.status(400).json({
                     success: false,
-                    message: `Odometer saat ini tidak boleh kurang dari odometer sebelumnya (${cycle.previous_odometer} km)`
+                    message: `Odometer saat ini tidak boleh kurang dari odometer sebelumnya (${actualPrevOdometer} km)`
                 });
             }
-            newDistance = parsedOdometer - cycle.previous_odometer;
-        } else {
-            newDistance = null;
+            newDistance = parsedOdometer - actualPrevOdometer;
+        }
+
+        // Validate against immediate subsequent non-cancelled cycle(s) when this cycle is COMPLETED
+        if (effectiveStatus === 'COMPLETED') {
+            const subsequentCycles = await prisma.chargingCycle.findMany({
+                where: {
+                    vehicleId: cycle.vehicleId,
+                    status: { not: 'CANCELLED' },
+                    id: { not: cycle.id },
+                    OR: [
+                        { created_at: { gt: cycle.created_at } },
+                        { created_at: cycle.created_at, id: { gt: cycle.id } }
+                    ]
+                },
+                orderBy: [{ created_at: 'asc' }, { id: 'asc' }]
+            });
+
+            for (const nextCycle of subsequentCycles) {
+                if (parsedOdometer > nextCycle.odometer) {
+                    return res.status(400).json({
+                        success: false,
+                        message: `Odometer tidak boleh melebihi odometer pada sesi charging berikutnya (#${nextCycle.id}: ${nextCycle.odometer} km)`
+                    });
+                }
+                if (nextCycle.status === 'COMPLETED') {
+                    break;
+                }
+            }
         }
 
         let calcData = {
+            previous_odometer: actualPrevOdometer,
             distance: newDistance
         };
 
         if (effectiveStatus === 'COMPLETED') {
-            const previousCharging = cycle.previous_odometer !== null && cycle.previous_odometer !== undefined
-                ? { odometer: cycle.previous_odometer }
-                : null;
+            const previousCharging = actualPrevOdometer !== null ? { odometer: actualPrevOdometer } : null;
             const currentCharging = {
                 soc_before: parsedSocBefore,
                 soc_after: parsedSocAfter,
@@ -290,6 +320,7 @@ exports.update = async (req, res, next) => {
                 if (currentCharging.soc_after !== null && currentCharging.soc_after !== undefined) {
                     const calcResult = calculateCharging(vehicleSnapshot, previousCharging, currentCharging, tariffSnapshot);
                     calcData = {
+                        previous_odometer: actualPrevOdometer,
                         distance: calcResult.distance,
                         soc_added: calcResult.soc_added,
                         estimated_battery_energy_added: calcResult.estimated_battery_energy_added,
@@ -301,82 +332,6 @@ exports.update = async (req, res, next) => {
                 }
             } catch (calcError) {
                 return res.status(400).json({ success: false, message: calcError.message });
-            }
-        }
-
-        // Prepare cascade updates for subsequent cycles if odometer changed on a COMPLETED cycle
-        const nextCyclesToUpdate = [];
-        if (effectiveStatus === 'COMPLETED' && parsedOdometer !== cycle.odometer) {
-            const subsequentCycles = await prisma.chargingCycle.findMany({
-                where: {
-                    vehicleId: cycle.vehicleId,
-                    status: { not: 'CANCELLED' },
-                    OR: [
-                        { created_at: { gt: cycle.created_at } },
-                        { created_at: cycle.created_at, id: { gt: cycle.id } }
-                    ]
-                },
-                include: { vehicle: true },
-                orderBy: [{ created_at: 'asc' }, { id: 'asc' }]
-            });
-
-            for (const nextCycle of subsequentCycles) {
-                if (parsedOdometer > nextCycle.odometer) {
-                    return res.status(400).json({
-                        success: false,
-                        message: `Odometer tidak boleh melebihi odometer pada sesi charging berikutnya (#${nextCycle.id}: ${nextCycle.odometer} km)`
-                    });
-                }
-
-                const nextDistance = nextCycle.odometer - parsedOdometer;
-                let nextUpdateData = {
-                    previous_odometer: parsedOdometer,
-                    distance: nextDistance
-                };
-
-                if (nextCycle.status === 'COMPLETED' && nextCycle.soc_after !== null && nextCycle.soc_after !== undefined) {
-                    const nextVehicleSnapshot = {
-                        kapasitas_baterai: nextCycle.battery_capacity_snapshot || nextCycle.vehicle.kapasitas_baterai
-                    };
-                    const nextTariffSnapshot = {
-                        harga_per_kwh: nextCycle.electricity_tariff_snapshot
-                    };
-                    try {
-                        const nextCalcResult = calculateCharging(
-                            nextVehicleSnapshot,
-                            { odometer: parsedOdometer },
-                            {
-                                soc_before: parseFloat(nextCycle.soc_before),
-                                soc_after: parseFloat(nextCycle.soc_after),
-                                odometer: nextCycle.odometer,
-                                dashboard_consumption: parseFloat(nextCycle.dashboard_consumption)
-                            },
-                            nextTariffSnapshot
-                        );
-                        nextUpdateData = {
-                            ...nextUpdateData,
-                            distance: nextCalcResult.distance,
-                            soc_added: nextCalcResult.soc_added,
-                            estimated_battery_energy_added: nextCalcResult.estimated_battery_energy_added,
-                            estimated_vehicle_energy: nextCalcResult.estimated_vehicle_energy,
-                            estimated_charging_cost: nextCalcResult.estimated_charging_cost,
-                            estimated_energy_cost: nextCalcResult.estimated_energy_cost,
-                            cost_per_km: nextCalcResult.cost_per_km
-                        };
-                    } catch (calcError) {
-                        return res.status(400).json({ success: false, message: calcError.message });
-                    }
-                }
-
-                nextCyclesToUpdate.push({
-                    cycle: nextCycle,
-                    data: nextUpdateData
-                });
-
-                // Stop after the first COMPLETED subsequent cycle because later cycles depend on that cycle's odometer
-                if (nextCycle.status === 'COMPLETED') {
-                    break;
-                }
             }
         }
 
@@ -396,26 +351,25 @@ exports.update = async (req, res, next) => {
         };
 
         const txResult = await prisma.$transaction(async (tx) => {
-            const updatedCycle = await tx.chargingCycle.update({
+            await tx.chargingCycle.update({
                 where: { id: parseInt(id) },
                 data: dataToUpdate
             });
 
-            const updatedNextCycles = [];
-            for (const item of nextCyclesToUpdate) {
-                const updatedNext = await tx.chargingCycle.update({
-                    where: { id: item.cycle.id },
-                    data: item.data
-                });
-                updatedNextCycles.push({ oldCycle: item.cycle, newCycle: updatedNext });
-            }
+            // Re-sync the entire vehicle's charging chain so any previously edited or subsequent records stay 100% accurate
+            const chainUpdates = await recalculateVehicleChain(tx, cycle.vehicleId);
+            const finalCycle = await tx.chargingCycle.findUnique({
+                where: { id: parseInt(id) }
+            });
 
-            return { updatedCycle, updatedNextCycles };
+            return { updatedCycle: finalCycle, chainUpdates };
         });
 
         await logAudit(req, 'UPDATE_CHARGING', txResult.updatedCycle.id, cycle, txResult.updatedCycle);
-        for (const item of txResult.updatedNextCycles) {
-            await logAudit(req, 'UPDATE_CHARGING', item.newCycle.id, item.oldCycle, item.newCycle);
+        for (const item of txResult.chainUpdates) {
+            if (item.newCycle.id !== txResult.updatedCycle.id) {
+                await logAudit(req, 'UPDATE_CHARGING', item.newCycle.id, item.oldCycle, item.newCycle);
+            }
         }
 
         res.json({ success: true, data: txResult.updatedCycle });
@@ -433,8 +387,15 @@ exports.remove = async (req, res, next) => {
             return res.status(404).json({ success: false, message: 'Charging cycle not found' });
         }
 
-        await prisma.chargingCycle.delete({ where: { id: parseInt(id) } });
+        const chainUpdates = await prisma.$transaction(async (tx) => {
+            await tx.chargingCycle.delete({ where: { id: parseInt(id) } });
+            return recalculateVehicleChain(tx, cycle.vehicleId);
+        });
+
         await logAudit(req, 'DELETE_CHARGING', parseInt(id), cycle, null);
+        for (const item of chainUpdates) {
+            await logAudit(req, 'UPDATE_CHARGING', item.newCycle.id, item.oldCycle, item.newCycle);
+        }
 
         res.json({ success: true, message: 'Charging cycle deleted' });
     } catch (error) {
@@ -475,17 +436,24 @@ exports.cancel = async (req, res, next) => {
             return res.status(400).json({ success: false, message: 'Cannot cancel completed charging' });
         }
 
-        const updated = await prisma.chargingCycle.update({
-            where: { id: parseInt(id) },
-            data: { 
-                status: 'CANCELLED',
-                operatorEndId: req.user.id
-            }
+        const txResult = await prisma.$transaction(async (tx) => {
+            const updatedCycle = await tx.chargingCycle.update({
+                where: { id: parseInt(id) },
+                data: { 
+                    status: 'CANCELLED',
+                    operatorEndId: req.user.id
+                }
+            });
+            const chainUpdates = await recalculateVehicleChain(tx, cycle.vehicleId);
+            return { updatedCycle, chainUpdates };
         });
 
-        await logAudit(req, 'CANCEL_CHARGING', updated.id, { status: cycle.status }, { status: 'CANCELLED' });
+        await logAudit(req, 'CANCEL_CHARGING', txResult.updatedCycle.id, { status: cycle.status }, { status: 'CANCELLED' });
+        for (const item of txResult.chainUpdates) {
+            await logAudit(req, 'UPDATE_CHARGING', item.newCycle.id, item.oldCycle, item.newCycle);
+        }
 
-        res.json({ success: true, data: updated });
+        res.json({ success: true, data: txResult.updatedCycle });
     } catch (error) {
         next(error);
     }
@@ -505,9 +473,9 @@ exports.finish = async (req, res, next) => {
             return res.status(400).json({ success: false, message: 'Charging cycle must be in CHARGING status to finish' });
         }
 
-        const previousCharging = {
-            odometer: cycle.previous_odometer
-        };
+        const actualPreviousCycle = await findPreviousCompletedCycle(prisma, cycle);
+        const actualPrevOdometer = actualPreviousCycle ? actualPreviousCycle.odometer : null;
+        const previousCharging = actualPrevOdometer !== null ? { odometer: actualPrevOdometer } : null;
 
         const currentCharging = {
             soc_before: cycle.soc_before,
@@ -531,21 +499,26 @@ exports.finish = async (req, res, next) => {
             return res.status(400).json({ success: false, message: calcError.message });
         }
 
-        const updated = await prisma.chargingCycle.update({
-            where: { id: parseInt(id) },
-            data: {
-                status: 'COMPLETED',
-                operatorEndId: req.user.id,
-                waktu_selesai: new Date(waktu_selesai),
-                soc_after: parseFloat(soc_after),
-                distance: calcResult.distance,
-                soc_added: calcResult.soc_added,
-                estimated_battery_energy_added: calcResult.estimated_battery_energy_added,
-                estimated_vehicle_energy: calcResult.estimated_vehicle_energy,
-                estimated_charging_cost: calcResult.estimated_charging_cost,
-                estimated_energy_cost: calcResult.estimated_energy_cost,
-                cost_per_km: calcResult.cost_per_km
-            }
+        const updated = await prisma.$transaction(async (tx) => {
+            const finished = await tx.chargingCycle.update({
+                where: { id: parseInt(id) },
+                data: {
+                    status: 'COMPLETED',
+                    operatorEndId: req.user.id,
+                    waktu_selesai: new Date(waktu_selesai),
+                    soc_after: parseFloat(soc_after),
+                    previous_odometer: actualPrevOdometer,
+                    distance: calcResult.distance,
+                    soc_added: calcResult.soc_added,
+                    estimated_battery_energy_added: calcResult.estimated_battery_energy_added,
+                    estimated_vehicle_energy: calcResult.estimated_vehicle_energy,
+                    estimated_charging_cost: calcResult.estimated_charging_cost,
+                    estimated_energy_cost: calcResult.estimated_energy_cost,
+                    cost_per_km: calcResult.cost_per_km
+                }
+            });
+            await recalculateVehicleChain(tx, cycle.vehicleId);
+            return finished;
         });
 
         await logAudit(req, 'COMPLETE_CHARGING', updated.id, { status: cycle.status }, updated);

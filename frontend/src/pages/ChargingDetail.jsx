@@ -163,7 +163,13 @@ const ChargingDetail = () => {
                     <div><strong>Odometer (Jarak Total Kendaraan):</strong> {data.odometer} km</div>
                     <div>
                         <strong>Jarak Tempuh:</strong> {data.distance !== null ? `${data.distance} km` : '-'}
-                        {data.distance !== null && <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Odometer saat ini dikurangi Odometer pada pengecasan sebelumnya</div>}
+                        {data.distance !== null && (
+                            <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                                {data.previous_odometer !== null && data.previous_odometer !== undefined
+                                    ? `Odometer saat ini (${data.odometer} km) dikurangi Odometer sebelumnya (${data.previous_odometer} km)`
+                                    : 'Odometer saat ini dikurangi Odometer pada pengecasan sebelumnya'}
+                            </div>
+                        )}
                     </div>
                 </div>
 

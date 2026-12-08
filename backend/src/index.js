@@ -47,7 +47,13 @@ app.use((err, req, res, next) => {
     });
 });
 
+const prisma = require('./prisma');
+const { recalculateAllVehicles } = require('./services/chargingChainService');
+
 // Start server
 app.listen(PORT, () => {
   console.log(`Server is running on port ${PORT}`);
+  recalculateAllVehicles(prisma).catch((err) => {
+    console.error('[ChargingSync] Startup recalculation failed:', err);
+  });
 });
