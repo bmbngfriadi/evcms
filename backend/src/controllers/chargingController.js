@@ -237,43 +237,157 @@ exports.update = async (req, res, next) => {
             operatorEndId
         } = req.body;
 
-        let calcData = {};
-        if (cycle.status === 'COMPLETED' || status === 'COMPLETED') {
-            const previousCharging = { odometer: cycle.previous_odometer };
+        const effectiveStatus = status || cycle.status;
+        const parsedOdometer = odometer !== undefined && odometer !== '' && odometer !== null
+            ? parseInt(odometer, 10)
+            : cycle.odometer;
+        const parsedSocBefore = soc_before !== undefined && soc_before !== '' && soc_before !== null
+            ? parseFloat(soc_before)
+            : parseFloat(cycle.soc_before);
+        const parsedSocAfter = soc_after !== undefined
+            ? (soc_after !== null && soc_after !== '' ? parseFloat(soc_after) : null)
+            : (cycle.soc_after !== null ? parseFloat(cycle.soc_after) : null);
+        const parsedDashboardConsumption = dashboard_consumption !== undefined && dashboard_consumption !== '' && dashboard_consumption !== null
+            ? parseFloat(dashboard_consumption)
+            : parseFloat(cycle.dashboard_consumption);
+
+        if (isNaN(parsedOdometer) || parsedOdometer < 0) {
+            return res.status(400).json({ success: false, message: 'Odometer tidak valid' });
+        }
+
+        // Recalculate distance based on previous_odometer for all statuses
+        let newDistance = cycle.distance;
+        if (cycle.previous_odometer !== null && cycle.previous_odometer !== undefined) {
+            if (parsedOdometer < cycle.previous_odometer) {
+                return res.status(400).json({
+                    success: false,
+                    message: `Odometer saat ini tidak boleh kurang dari odometer sebelumnya (${cycle.previous_odometer} km)`
+                });
+            }
+            newDistance = parsedOdometer - cycle.previous_odometer;
+        } else {
+            newDistance = null;
+        }
+
+        let calcData = {
+            distance: newDistance
+        };
+
+        if (effectiveStatus === 'COMPLETED') {
+            const previousCharging = cycle.previous_odometer !== null && cycle.previous_odometer !== undefined
+                ? { odometer: cycle.previous_odometer }
+                : null;
             const currentCharging = {
-                soc_before: soc_before !== undefined ? parseFloat(soc_before) : cycle.soc_before,
-                soc_after: soc_after !== undefined ? parseFloat(soc_after) : cycle.soc_after,
-                odometer: odometer !== undefined ? parseInt(odometer) : cycle.odometer,
-                dashboard_consumption: dashboard_consumption !== undefined ? parseFloat(dashboard_consumption) : cycle.dashboard_consumption
+                soc_before: parsedSocBefore,
+                soc_after: parsedSocAfter,
+                odometer: parsedOdometer,
+                dashboard_consumption: parsedDashboardConsumption
             };
             const vehicleSnapshot = { kapasitas_baterai: cycle.battery_capacity_snapshot || cycle.vehicle.kapasitas_baterai };
             const tariffSnapshot = { harga_per_kwh: cycle.electricity_tariff_snapshot };
 
             try {
                 if (currentCharging.soc_after !== null && currentCharging.soc_after !== undefined) {
-                     const calcResult = calculateCharging(vehicleSnapshot, previousCharging, currentCharging, tariffSnapshot);
-                     calcData = {
+                    const calcResult = calculateCharging(vehicleSnapshot, previousCharging, currentCharging, tariffSnapshot);
+                    calcData = {
+                        distance: calcResult.distance,
                         soc_added: calcResult.soc_added,
                         estimated_battery_energy_added: calcResult.estimated_battery_energy_added,
                         estimated_vehicle_energy: calcResult.estimated_vehicle_energy,
                         estimated_charging_cost: calcResult.estimated_charging_cost,
                         estimated_energy_cost: calcResult.estimated_energy_cost,
                         cost_per_km: calcResult.cost_per_km
-                     };
+                    };
                 }
             } catch (calcError) {
                 return res.status(400).json({ success: false, message: calcError.message });
             }
         }
 
+        // Prepare cascade updates for subsequent cycles if odometer changed on a COMPLETED cycle
+        const nextCyclesToUpdate = [];
+        if (effectiveStatus === 'COMPLETED' && parsedOdometer !== cycle.odometer) {
+            const subsequentCycles = await prisma.chargingCycle.findMany({
+                where: {
+                    vehicleId: cycle.vehicleId,
+                    status: { not: 'CANCELLED' },
+                    OR: [
+                        { created_at: { gt: cycle.created_at } },
+                        { created_at: cycle.created_at, id: { gt: cycle.id } }
+                    ]
+                },
+                include: { vehicle: true },
+                orderBy: [{ created_at: 'asc' }, { id: 'asc' }]
+            });
+
+            for (const nextCycle of subsequentCycles) {
+                if (parsedOdometer > nextCycle.odometer) {
+                    return res.status(400).json({
+                        success: false,
+                        message: `Odometer tidak boleh melebihi odometer pada sesi charging berikutnya (#${nextCycle.id}: ${nextCycle.odometer} km)`
+                    });
+                }
+
+                const nextDistance = nextCycle.odometer - parsedOdometer;
+                let nextUpdateData = {
+                    previous_odometer: parsedOdometer,
+                    distance: nextDistance
+                };
+
+                if (nextCycle.status === 'COMPLETED' && nextCycle.soc_after !== null && nextCycle.soc_after !== undefined) {
+                    const nextVehicleSnapshot = {
+                        kapasitas_baterai: nextCycle.battery_capacity_snapshot || nextCycle.vehicle.kapasitas_baterai
+                    };
+                    const nextTariffSnapshot = {
+                        harga_per_kwh: nextCycle.electricity_tariff_snapshot
+                    };
+                    try {
+                        const nextCalcResult = calculateCharging(
+                            nextVehicleSnapshot,
+                            { odometer: parsedOdometer },
+                            {
+                                soc_before: parseFloat(nextCycle.soc_before),
+                                soc_after: parseFloat(nextCycle.soc_after),
+                                odometer: nextCycle.odometer,
+                                dashboard_consumption: parseFloat(nextCycle.dashboard_consumption)
+                            },
+                            nextTariffSnapshot
+                        );
+                        nextUpdateData = {
+                            ...nextUpdateData,
+                            distance: nextCalcResult.distance,
+                            soc_added: nextCalcResult.soc_added,
+                            estimated_battery_energy_added: nextCalcResult.estimated_battery_energy_added,
+                            estimated_vehicle_energy: nextCalcResult.estimated_vehicle_energy,
+                            estimated_charging_cost: nextCalcResult.estimated_charging_cost,
+                            estimated_energy_cost: nextCalcResult.estimated_energy_cost,
+                            cost_per_km: nextCalcResult.cost_per_km
+                        };
+                    } catch (calcError) {
+                        return res.status(400).json({ success: false, message: calcError.message });
+                    }
+                }
+
+                nextCyclesToUpdate.push({
+                    cycle: nextCycle,
+                    data: nextUpdateData
+                });
+
+                // Stop after the first COMPLETED subsequent cycle because later cycles depend on that cycle's odometer
+                if (nextCycle.status === 'COMPLETED') {
+                    break;
+                }
+            }
+        }
+
         const dataToUpdate = {
             ...(tanggal && { tanggal: new Date(tanggal) }),
             ...(waktu_mulai && { waktu_mulai: new Date(waktu_mulai) }),
-            ...(waktu_selesai && { waktu_selesai: new Date(waktu_selesai) }),
-            ...(soc_before !== undefined && { soc_before: parseFloat(soc_before) }),
-            ...(soc_after !== undefined && { soc_after: parseFloat(soc_after) }),
-            ...(odometer !== undefined && { odometer: parseInt(odometer) }),
-            ...(dashboard_consumption !== undefined && { dashboard_consumption: parseFloat(dashboard_consumption) }),
+            ...(waktu_selesai !== undefined && { waktu_selesai: waktu_selesai ? new Date(waktu_selesai) : null }),
+            ...(soc_before !== undefined && { soc_before: parsedSocBefore }),
+            ...(soc_after !== undefined && { soc_after: parsedSocAfter }),
+            ...(odometer !== undefined && { odometer: parsedOdometer }),
+            ...(dashboard_consumption !== undefined && { dashboard_consumption: parsedDashboardConsumption }),
             ...(status && { status }),
             ...(operatorId && { operatorId: parseInt(operatorId) }),
             ...(operatorEndId && { operatorEndId: parseInt(operatorEndId) }),
@@ -281,13 +395,30 @@ exports.update = async (req, res, next) => {
             ...calcData
         };
 
-        const updated = await prisma.chargingCycle.update({
-            where: { id: parseInt(id) },
-            data: dataToUpdate
+        const txResult = await prisma.$transaction(async (tx) => {
+            const updatedCycle = await tx.chargingCycle.update({
+                where: { id: parseInt(id) },
+                data: dataToUpdate
+            });
+
+            const updatedNextCycles = [];
+            for (const item of nextCyclesToUpdate) {
+                const updatedNext = await tx.chargingCycle.update({
+                    where: { id: item.cycle.id },
+                    data: item.data
+                });
+                updatedNextCycles.push({ oldCycle: item.cycle, newCycle: updatedNext });
+            }
+
+            return { updatedCycle, updatedNextCycles };
         });
 
-        await logAudit(req, 'UPDATE_CHARGING', updated.id, cycle, updated);
-        res.json({ success: true, data: updated });
+        await logAudit(req, 'UPDATE_CHARGING', txResult.updatedCycle.id, cycle, txResult.updatedCycle);
+        for (const item of txResult.updatedNextCycles) {
+            await logAudit(req, 'UPDATE_CHARGING', item.newCycle.id, item.oldCycle, item.newCycle);
+        }
+
+        res.json({ success: true, data: txResult.updatedCycle });
     } catch (error) {
         next(error);
     }
@@ -407,6 +538,7 @@ exports.finish = async (req, res, next) => {
                 operatorEndId: req.user.id,
                 waktu_selesai: new Date(waktu_selesai),
                 soc_after: parseFloat(soc_after),
+                distance: calcResult.distance,
                 soc_added: calcResult.soc_added,
                 estimated_battery_energy_added: calcResult.estimated_battery_energy_added,
                 estimated_vehicle_energy: calcResult.estimated_vehicle_energy,

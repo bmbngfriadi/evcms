@@ -46,10 +46,10 @@ const ChargingHistory = () => {
             tanggal: item.tanggal ? toLocalISOString(item.tanggal).split('T')[0] : '',
             waktu_mulai: item.waktu_mulai ? toLocalISOString(item.waktu_mulai).slice(0, 16) : '',
             waktu_selesai: item.waktu_selesai ? toLocalISOString(item.waktu_selesai).slice(0, 16) : '',
-            soc_before: item.soc_before || '',
-            soc_after: item.soc_after !== null ? item.soc_after : '',
-            odometer: item.odometer || '',
-            dashboard_consumption: item.dashboard_consumption || '',
+            soc_before: item.soc_before ?? '',
+            soc_after: item.soc_after ?? '',
+            odometer: item.odometer ?? '',
+            dashboard_consumption: item.dashboard_consumption ?? '',
             status: item.status
         });
         setIsEditModalOpen(true);
@@ -193,8 +193,43 @@ const ChargingHistory = () => {
                             <input type="datetime-local" className="form-control" value={formData.waktu_selesai} onChange={e => setFormData({...formData, waktu_selesai: e.target.value})} />
                         </div>
                         <div className="form-group">
-                            <label>Odometer</label>
+                            <label>Odometer (km)</label>
                             <input type="number" required className="form-control" value={formData.odometer} onChange={e => setFormData({...formData, odometer: e.target.value})} />
+                        </div>
+                        <div className="form-group">
+                            <label>Jarak Tempuh (Otomatis)</label>
+                            {(() => {
+                                const prevOdo = selectedItem?.previous_odometer;
+                                const currOdo = formData.odometer !== '' && formData.odometer !== undefined ? parseInt(formData.odometer, 10) : NaN;
+                                const hasPrev = prevOdo !== null && prevOdo !== undefined;
+                                const computedDistance = hasPrev && !isNaN(currOdo) ? currOdo - prevOdo : null;
+                                const isInvalid = computedDistance !== null && computedDistance < 0;
+                                return (
+                                    <>
+                                        <input
+                                            type="text"
+                                            readOnly
+                                            disabled
+                                            className="form-control"
+                                            style={isInvalid ? { borderColor: 'var(--danger-color)', color: 'var(--danger-color)' } : {}}
+                                            value={
+                                                !hasPrev
+                                                    ? '- (Charging pertama)'
+                                                    : computedDistance !== null
+                                                        ? `${computedDistance} km`
+                                                        : '-'
+                                            }
+                                        />
+                                        {hasPrev && (
+                                            <small style={{ color: isInvalid ? 'var(--danger-color)' : 'var(--text-secondary)', fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
+                                                {isInvalid
+                                                    ? `Odometer tidak boleh kurang dari odometer sebelumnya (${prevOdo} km)`
+                                                    : `Odometer sebelumnya: ${prevOdo} km`}
+                                            </small>
+                                        )}
+                                    </>
+                                );
+                            })()}
                         </div>
                         <div className="form-group">
                             <label>SOC Sebelum (%)</label>
